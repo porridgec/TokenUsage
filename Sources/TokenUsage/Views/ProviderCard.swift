@@ -23,8 +23,17 @@ struct ProviderCard: View {
             }
 
             if let snapshot {
-                ForEach(snapshot.windows) { window in
-                    WindowRow(window: window)
+                ForEach(windowSections(snapshot.windows)) { section in
+                    if let title = section.title {
+                        Text(title)
+                            .font(.caption)
+                            .fontWeight(.medium)
+                            .foregroundStyle(.secondary)
+                            .padding(.top, section.index > 0 ? 4 : 0)
+                    }
+                    ForEach(section.windows) { window in
+                        WindowRow(window: window)
+                    }
                 }
                 // 多币种余额逐行展示（DeepSeek 账户可能同时有 CNY 和 USD）
                 ForEach(snapshot.balances) { balance in
@@ -45,6 +54,29 @@ struct ProviderCard: View {
             RoundedRectangle(cornerRadius: 8)
                 .fill(.quinary.opacity(0.5))
         )
+    }
+
+    private struct WindowSection: Identifiable {
+        let index: Int
+        let title: String?
+        let windows: [UsageWindow]
+
+        var id: String { "\(index)::\(title ?? "")" }
+    }
+
+    /// 按出现顺序把同组窗口归并成小节；无分组的数据源退化为单个无标题小节。
+    private func windowSections(_ windows: [UsageWindow]) -> [WindowSection] {
+        var grouped: [(title: String?, windows: [UsageWindow])] = []
+        for window in windows {
+            if let lastIndex = grouped.indices.last, grouped[lastIndex].title == window.group {
+                grouped[lastIndex].windows.append(window)
+            } else {
+                grouped.append((title: window.group, windows: [window]))
+            }
+        }
+        return grouped.enumerated().map { idx, item in
+            WindowSection(index: idx, title: item.title, windows: item.windows)
+        }
     }
 }
 

@@ -1,11 +1,12 @@
 import Foundation
 
-/// V1 支持的订阅数据源（rawValue 同时用作 Keychain 的 account 键）。
+/// 支持的订阅数据源（rawValue 同时用作 Keychain 的 account 键）。
 enum ProviderKind: String, Codable, CaseIterable, Identifiable, Sendable {
     case deepseek
     case zaiCodingPlan = "zai-coding-plan"
     case opencodeGo = "opencode-go"
     case chatgpt
+    case antigravity
 
     var id: String { rawValue }
 
@@ -15,11 +16,17 @@ enum ProviderKind: String, Codable, CaseIterable, Identifiable, Sendable {
         case .zaiCodingPlan: "Z.AI Coding Plan"
         case .opencodeGo: "OpenCode Go"
         case .chatgpt: "ChatGPT"
+        case .antigravity: "Antigravity"
         }
     }
 
-    /// 凭据是否走「用户粘贴 key → Keychain」；chatgpt 走 OAuth，直接读 ~/.codex/auth.json。
-    var usesStoredKey: Bool { self != .chatgpt }
+    /// 凭据是否走「用户粘贴 key → Keychain」；ChatGPT 与 Antigravity 走本机 CLI，仅 macOS 提供。
+    var usesStoredKey: Bool {
+        switch self {
+        case .deepseek, .zaiCodingPlan, .opencodeGo: true
+        case .chatgpt, .antigravity: false
+        }
+    }
 
     /// 小组件圆心 monogram（电池小组件的设备图标位）。
     var monogram: String {
@@ -28,17 +35,29 @@ enum ProviderKind: String, Codable, CaseIterable, Identifiable, Sendable {
         case .zaiCodingPlan: "Z"
         case .opencodeGo: "GO"
         case .chatgpt: "AI"
+        case .antigravity: "AG"
         }
     }
 }
 
 /// 单个额度窗口：已用百分比 + 重置时间（缺失为 nil）。
 struct UsageWindow: Identifiable, Equatable, Sendable {
+    /// 所属模型分组（单组数据源为 nil；Antigravity 按组展示，如 "Gemini" / "Claude & GPT"）。
+    let group: String?
     let label: String
     let usedPercent: Double
     let resetsAt: Date?
 
-    var id: String { label }
+    init(label: String, usedPercent: Double, resetsAt: Date?, group: String? = nil) {
+        self.group = group
+        self.label = label
+        self.usedPercent = usedPercent
+        self.resetsAt = resetsAt
+    }
+
+    var id: String {
+        if let group { "\(group)::\(label)" } else { label }
+    }
 
     var remainingPercent: Double { max(0, 100 - usedPercent) }
 }
@@ -161,8 +180,10 @@ enum FetchError: LocalizedError, Equatable, Sendable {
     /// 200 但响应里没有可用的窗口（不展示「健康的 0%」假数据）。
     case emptyUsage
     case badResponse
-    /// 本地凭据缺失（如未登录 Codex CLI）。
+    /// 本地凭据缺失（如未登录 Codex CLI、未安装 agy CLI）。
     case credentialsMissing(String)
+    /// 本地 CLI 命令执行失败（如超时、未登录/会话过期、退出码异常）。
+    case commandFailed(String)
 
     var errorDescription: String? {
         switch self {
@@ -171,6 +192,7 @@ enum FetchError: LocalizedError, Equatable, Sendable {
         case .emptyUsage: "响应中没有可用的额度窗口"
         case .badResponse: "响应无法解码"
         case .credentialsMissing(let message): message
+        case .commandFailed(let message): message
         }
     }
 }
