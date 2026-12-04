@@ -55,8 +55,12 @@ final class AppModel {
             case "weekly": "本周"
             default: "本月"
             }
-            let values = candidates.compactMap { provider in
-                snapshots[provider]?.windows.first(where: { $0.label == label })?.usedPercent
+            // 单家数据源可能包含多个模型分组（如 Antigravity 的 Gemini 与 Claude & GPT），
+            // 取同一维度里所有分组的最紧值。
+            let values = candidates.flatMap { provider in
+                (snapshots[provider]?.windows ?? [])
+                    .filter { $0.label == label }
+                    .map(\.usedPercent)
             }
             if let worst = values.max() {
                 return .percent(worst)
@@ -132,7 +136,7 @@ final class AppModel {
         snapshots.values.flatMap(\.windows).map(\.usedPercent).max()
     }
 
-    /// 当前平台上可用的 provider：ChatGPT 凭据来自 ~/.codex/auth.json，仅 macOS 提供。
+    /// 当前平台上可用的 provider：ChatGPT（~/.codex/auth.json）与 Antigravity（agy CLI）仅 macOS 提供。
     static var availableProviders: [ProviderKind] {
         #if os(macOS)
         ProviderKind.allCases
@@ -143,9 +147,14 @@ final class AppModel {
 
     func reloadProviders() {
         providers = Self.availableProviders.filter { provider in
-            provider.usesStoredKey
-                ? KeychainStore.loadKey(for: provider) != nil
-                : ChatGPTClient.Credentials.exists()
+            switch provider {
+            case .deepseek, .zaiCodingPlan, .opencodeGo:
+                KeychainStore.loadKey(for: provider) != nil
+            case .chatgpt:
+                ChatGPTClient.Credentials.exists()
+            case .antigravity:
+                AntigravityClient.isAvailable()
+            }
         }
         // 清掉已删除 provider 的残留快照，避免菜单栏标题吃到旧数据。
         for stale in snapshots.keys where !providers.contains(stale) {
@@ -166,8 +175,8 @@ final class AppModel {
         isRefreshing = true
         defer { isRefreshing = false }
 
-        // 并发拉取三家；错误就地转成展示文案（FetchOutcome 保证 Sendable）。
-        let results = await withTaskGroup(of: (ProviderKind, FetchOutcome).self) { group in
+        // 并发拉取各家；每完成一家立即更新视图（避免 HTTP 接口干等 agy CLI 冷启动）。
+        await withTaskGroup(of: (ProviderKind, FetchOutcome).self) { group in
             for provider in providers {
                 let key = provider.usesStoredKey ? KeychainStore.loadKey(for: provider) : nil
                 if provider.usesStoredKey && key == nil { continue }
@@ -180,17 +189,14 @@ final class AppModel {
                     }
                 }
             }
-            var collected: [(ProviderKind, FetchOutcome)] = []
-            for await pair in group { collected.append(pair) }
-            return collected
-        }
-
-        for (provider, outcome) in results {
-            if let snapshot = outcome.snapshot {
-                snapshots[provider] = snapshot
-                errors[provider] = nil
-            } else if let message = outcome.errorMessage {
-                errors[provider] = message
+            for await (provider, outcome) in group {
+                if let snapshot = outcome.snapshot {
+                    snapshots[provider] = snapshot
+                    errors[provider] = nil
+                } else if let message = outcome.errorMessage {
+                    errors[provider] = message
+                }
+                didRefresh?()
             }
         }
         lastRefreshAt = Date()
@@ -247,6 +253,12 @@ final class AppModel {
                 snapshot = try await ChatGPTClient().fetchUsage()
                 #else
                 throw FetchError.credentialsMissing("iOS 版暂不支持 ChatGPT 数据源")
+                #endif
+            case .antigravity:
+                #if os(macOS)
+                snapshot = try await AntigravityClient().fetchUsage()
+                #else
+                throw FetchError.credentialsMissing("iOS 版暂不支持 Antigravity 数据源")
                 #endif
             }
             return .success(snapshot)

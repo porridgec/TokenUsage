@@ -54,6 +54,7 @@ struct SettingsView: View {
             }
             #if os(macOS)
             chatgptSection
+            antigravitySection
             Section("菜单栏图标") {
                 Picker("显示订阅", selection: $menuBarProvider) {
                     Text("全部").tag("all")
@@ -141,6 +142,26 @@ struct SettingsView: View {
             }
             .font(.caption)
             .foregroundStyle(model.isConfigured(.chatgpt) ? .secondary : Color.orange)
+        }
+    }
+
+    /// Antigravity 订阅通过官方 agy CLI 只读查询，不接触 OAuth token，无需粘贴 key。
+    private var antigravitySection: some View {
+        Section("Antigravity") {
+            VStack(alignment: .leading, spacing: 6) {
+                Text("通过官方 Antigravity CLI（agy）只读查询，无需粘贴 key。")
+                Text(model.isConfigured(.antigravity)
+                    ? "✓ 已检测到 agy CLI"
+                    : "✗ 未检测到：请先安装 agy CLI 并在终端运行一次 agy 完成登录")
+                if let error = model.errors[.antigravity] {
+                    Text(error)
+                        .foregroundStyle(.red)
+                } else {
+                    Text("支持 ANTIGRAVITY_CLI_PATH 指定路径；会话过期时在终端运行一次 agy 即可。")
+                }
+            }
+            .font(.caption)
+            .foregroundStyle(model.isConfigured(.antigravity) ? .secondary : Color.orange)
         }
     }
 

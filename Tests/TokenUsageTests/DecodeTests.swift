@@ -156,6 +156,114 @@ struct DecodeTests {
         #expect(ChatGPTClient.windowLabel(windowSeconds: nil, fallback: "5 小时窗") == "5 小时窗")
     }
 
+    // MARK: Antigravity
+
+    @Test("Antigravity：真实 agy /usage 响应解码、同组排序与 epoch 0 哨兵时间过滤")
+    func antigravityWindows() throws {
+        // 2026-12-04 实测 `agy -p "/usage" --output-format json` 响应
+        let data = Data(
+            #"""
+            {"conversation_id":"","status":"SUCCESS","response":"Gemini Models\tWeekly Limit Remaining\t92%\t2026-12-10T16:05:27Z\nGemini Models\tFive Hour Limit Remaining\t86%\t2026-12-04T12:03:12Z\nClaude and GPT models\tWeekly Limit Remaining\t100%\t1970-01-01T00:00:00Z\nClaude and GPT models\tFive Hour Limit Remaining\t100%\t1970-01-01T00:00:00Z\n","duration_seconds":0,"num_turns":0,"usage":{"input_tokens":0,"output_tokens":0,"thinking_tokens":0,"cache_read_tokens":0,"total_tokens":0},"command":{"name":"usage","data":{"description":"Within each group, models share a weekly limit and a 5-hour limit.","groups":[{"name":"Gemini Models","description":"Models within this group: Gemini 4 Neon, Gemini 4 Carbon, Gemini 4 Hydrogen","buckets":[{"id":"gemini-weekly","name":"Weekly Limit Remaining","description":"You have used some of your weekly limit, it will fully refresh in 6 days, 6 hours.","window":"weekly","remaining_fraction":0.9172773957252502,"reset_time":"2026-12-10T16:05:27Z"},{"id":"gemini-5h","name":"Five Hour Limit Remaining","description":"You have used some of your 5-hour limit, it will fully refresh in 2 hours, 39 minutes.","window":"5h","remaining_fraction":0.8568538427352905,"reset_time":"2026-12-04T12:03:12Z"}]},{"name":"Claude and GPT models","description":"Models within this group: Claude Opus 5.5, Claude Sonnet 5.5","buckets":[{"id":"3p-weekly","name":"Weekly Limit Remaining","window":"weekly","remaining_fraction":1,"reset_time":"1970-01-01T00:00:00Z"},{"id":"3p-5h","name":"Five Hour Limit Remaining","window":"5h","remaining_fraction":1,"reset_time":"1970-01-01T00:00:00Z"}]}]}}}
+            """#.utf8
+        )
+        let snapshot = try AntigravityClient.decode(data)
+        #expect(snapshot.planLevel == nil)
+        #expect(snapshot.balances.isEmpty)
+        #expect(snapshot.windows.count == 4)
+        // 多模型组的窗口 ID 必须互不冲突
+        #expect(Set(snapshot.windows.map(\.id)).count == 4)
+
+        // 同组内按 5 小时窗 → 本周 排序
+        #expect(snapshot.windows.map(\.group) == ["Gemini", "Gemini", "Claude & GPT", "Claude & GPT"])
+        #expect(snapshot.windows.map(\.label) == ["5 小时窗", "本周", "5 小时窗", "本周"])
+        #expect(snapshot.windows.map(\.usedPercent) == [14.3, 8.3, 0, 0])
+
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(identifier: "UTC")!
+        let gemini5hReset = try #require(snapshot.windows[0].resetsAt)
+        let parts = calendar.dateComponents([.year, .month, .day, .hour, .minute, .second], from: gemini5hReset)
+        #expect(parts.year == 2026 && parts.month == 12 && parts.day == 4)
+        #expect(parts.hour == 12 && parts.minute == 3 && parts.second == 12)
+        #expect(snapshot.windows[1].resetsAt != nil)
+
+        // 未消耗桶的 1970-01-01T00:00:00Z 哨兵时间必须过滤为 nil
+        #expect(snapshot.windows[2].resetsAt == nil)
+        #expect(snapshot.windows[3].resetsAt == nil)
+    }
+
+    @Test("Antigravity：忽略禁用/越界桶、过滤 Go 零时间、兼容前后杂音日志与版本化组名")
+    func antigravityEdgeCases() throws {
+        let data = Data(
+            #"""
+            warning: minor notice
+            {"status":"SUCCESS","command":{"name":"usage","data":{"groups":[
+              {"name":"Gemini 4 Argon","buckets":[
+                {"id":"gemini-argon-weekly","window":"weekly","remaining_fraction":0.7,"reset_time":"0001-01-01T00:00:00Z"},
+                {"id":"disabled-bucket","window":"5h","remaining_fraction":0.5,"disabled":true},
+                {"id":"overflow-bucket","window":"5h","remaining_fraction":1.5},
+                {"id":"negative-bucket","window":"monthly","remaining_fraction":-0.1}
+              ]}
+            ]}}}
+            """#.utf8
+        )
+        let snapshot = try AntigravityClient.decode(data)
+        #expect(snapshot.windows.count == 1)
+        let window = try #require(snapshot.windows.first)
+        #expect(window.group == "Gemini 4 Argon")
+        #expect(window.label == "本周")
+        // 消除 1 - 0.7 的浮点尾差，保证展示整数 70%
+        #expect(window.usedPercent == 30)
+        #expect(window.remainingPercent.compactPercentText == "70")
+        #expect(window.resetsAt == nil)
+    }
+
+    @Test("Antigravity：非 SUCCESS 状态与空桶分别报错")
+    func antigravityErrors() {
+        let authFail = Data(#"{"status":"ERROR","error":"Not logged in, please sign in"}"#.utf8)
+        do {
+            _ = try AntigravityClient.decode(authFail)
+            Issue.record("预期抛出 commandFailed")
+        } catch FetchError.commandFailed(let message) {
+            #expect(message.contains("重新登录"))
+        } catch {
+            Issue.record("错误类型不符合预期：\(error)")
+        }
+
+        let emptyBuckets = Data(
+            #"{"status":"SUCCESS","command":{"name":"usage","data":{"groups":[{"name":"Gemini Models","buckets":[{"id":"x","disabled":true,"remaining_fraction":0.5}]}]}}}"#.utf8
+        )
+        #expect(throws: FetchError.emptyUsage) {
+            _ = try AntigravityClient.decode(emptyBuckets)
+        }
+    }
+
+    #if os(macOS)
+    @Test("Antigravity：ANTIGRAVITY_CLI_PATH 优先且无效时不回退 PATH")
+    func antigravityExecutableResolution() {
+        let home = URL(fileURLWithPath: "/Users/tester")
+        let resolvedOverride = AntigravityClient.resolveExecutableURL(
+            environment: ["ANTIGRAVITY_CLI_PATH": "/custom/bin/agy", "PATH": "/usr/bin"],
+            homeDirectory: home,
+            isExecutable: { $0 == "/custom/bin/agy" || $0 == "/opt/homebrew/bin/agy" }
+        )
+        #expect(resolvedOverride?.path == "/custom/bin/agy")
+
+        let invalidOverride = AntigravityClient.resolveExecutableURL(
+            environment: ["ANTIGRAVITY_CLI_PATH": "/missing/agy", "PATH": "/opt/homebrew/bin"],
+            homeDirectory: home,
+            isExecutable: { $0 == "/opt/homebrew/bin/agy" }
+        )
+        #expect(invalidOverride == nil)
+
+        let fallbackLocal = AntigravityClient.resolveExecutableURL(
+            environment: ["PATH": "/usr/bin:/bin"],
+            homeDirectory: home,
+            isExecutable: { $0 == "/Users/tester/.local/bin/agy" }
+        )
+        #expect(fallbackLocal?.path == "/Users/tester/.local/bin/agy")
+    }
+    #endif
+
     // MARK: 凭据互通
 
     @Test("CredentialTransfer：导入串编解码往返")

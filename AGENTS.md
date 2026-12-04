@@ -1,7 +1,7 @@
 # AGENTS.md
 
 监测 token plan 订阅余额的 macOS 菜单栏应用（SwiftUI + Swift Package）+ iOS 版（SwiftUI，XcodeGen）。
-V1 数据源：DeepSeek / Z.AI Coding Plan / OpenCode Go（双端）+ ChatGPT（仅 macOS，读 Codex CLI OAuth）。
+V1 数据源：DeepSeek / Z.AI Coding Plan / OpenCode Go（双端）+ ChatGPT / Antigravity（仅 macOS，分别读 Codex CLI OAuth / 调 `agy` CLI）。
 
 ## 项目约定
 
@@ -11,7 +11,7 @@ V1 数据源：DeepSeek / Z.AI Coding Plan / OpenCode Go（双端）+ ChatGPT（
 - 最低 macOS 15。App 形态：菜单栏常驻（NSStatusItem 自绘环形进度图标，NSPopover 下拉面板）+ 独立 NSWindow 设置窗口管理 API key。
 - 构建 / 测试：`swift build` / `swift test`；**开发运行用 `Scripts/run-dev.sh`**（构建后用固定开发证书签名再跑；直接 `swift run` 的 ad-hoc 签名每次都变，Keychain 会每次弹访问授权）；**打包安装用 `Scripts/package.sh`**（走 XcodeGen 工程 + 自动签名出 development profile，装到 /Applications，需 Xcode 已登录开发者账号）。
 - **iOS 工程**：源是 `project.yml`，`xcodeproj` 是 XcodeGen 生成物（已 gitignore，勿手改勿提交）。构建用 `Scripts/build-ios.sh`，模拟器运行用 `Scripts/run-ios-sim.sh`。iOS target 通过 `includes/excludes` 直接编译 `Sources/TokenUsage` 里的共享文件（AppKit 壳四个文件被 exclude），**没有独立 Core 模块、零 public 样板**——新增共享代码放进 Sources/TokenUsage 即双端可用，新增 macOS 专属文件记得同步加进 excludes。小组件 target 只编入 `SnapshotStore.swift` / `Models.swift` / `Views/UsageRingView.swift`。
-- iOS 数据源为三家（无 ChatGPT）：凭据来自 `~/.codex/auth.json`，iOS 上不存在，`AppModel.availableProviders` 已按平台过滤；iOS 的 ChatGPT 接入方案（完整 OAuth）留待后续版本。
+- iOS 数据源为三家（无 ChatGPT / Antigravity）：ChatGPT 凭据来自 `~/.codex/auth.json`，Antigravity 依赖本机 `agy` CLI，iOS 上均不存在，`AppModel.availableProviders` 已按平台过滤。
 - **小组件数据流**：app 每次刷新把快照 JSON 写入 App Group（`group.com.tokenusage.shared`，`SnapshotStore`），widget 只读快照，不碰网络与 key。
 - **README 截图（macOS）**：`--shot=` / `--show-panel` / `--show-settings` 必须在**正式安装版**上跑，且用 `open -n -a /Applications/TokenUsage.app --args …` 启动——直接 exec 二进制时 app 拿不到焦点，SwiftUI 控件按「非焦点」外观渲染，**进度条 tint 全变灰**（window 仍 `isKeyWindow=1`，光看日志发现不了）。另：`open` 启动的 cwd 不是仓库根，`--shot=` 目标路径必须写**绝对路径**；一次只截一个窗口（两个窗口同时开会互相抢 key）；外观统一加 `--appearance=dark`（系统外观、启动参数 `-AppleInterfaceStyle`、app 域 `AppleInterfaceStyle` 三者都压不住，只有运行时设 `NSApp.appearance` 有效，见 AppDelegate）；改完截图记得换文件名（-vN）击穿 GitHub Camo 缓存。
 - **用量条不要用 `ProgressView`**：macOS 26 真实 `NSPopover` 里 `.tint` 首帧不生效、回落系统 accent 蓝（要等数值变化触发重绘才上色，所以会出现「有的条绿有的条蓝」的灵异现象）；窗口非焦点时控件色还会被灰显改写。列表条已改为自绘 `RemainingBar`（Capsule 轨道 + 按剩余比例的填充，纯形状 + 显式颜色），双端共享（ProviderCard/WindowRow）。
@@ -60,3 +60,11 @@ V1 数据源：DeepSeek / Z.AI Coding Plan / OpenCode Go（双端）+ ChatGPT（
 - 返回 `rate_limit.primary_window`（5 小时，`limit_window_seconds=18000`）与 `secondary_window`（周，604800），各含 `used_percent`（已用百分比）+ `reset_at`（**Unix 秒**，注意与 Z.AI 的毫秒不同）；`plan_type`（如 `plus`）可当档位展示
 - 已知限制：access token 过期返回 401，V1 不自动刷新（refresh token 轮换有写坏 auth.json 的风险），错误提示用户终端跑一次 `codex` 即可
 - 参考实现：OpenClaw `src/infra/provider-usage.fetch.codex.ts`（github.com/openclaw/openclaw）
+
+### Antigravity（仅 macOS，官方 `agy` CLI 方案 A）
+
+- 凭据：**不进 Keychain、不碰 OAuth token**（复用 Antigravity 内部 OAuth client 直连 Cloud Code 有 Google ToS 封号风险，禁止走直连 OAuth）；直接调用官方 `agy -p "/usage" --output-format json`（2026-12 实测可用，不发模型请求、不消耗配额）
+- 可执行文件解析：优先 `ANTIGRAVITY_CLI_PATH`（若设且无效则不回退），再查 `PATH` 及 macOS 常见目录（`~/.local/bin/agy`、`/opt/homebrew/bin/agy`、`/usr/local/bin/agy`、`Gemini.app` 内置路径；注意 `.app` 启动时默认 `PATH` 不含 `~/.local/bin` 与 Homebrew）
+- 调用防护：子进程必须注入 `AGY_CLI_DISABLE_AUTO_UPDATE=true`（小写 `"true"`，`"1"` 会被忽略，防被动轮询触发后台下载更新）与 `AGY_HUD_NESTED=1`；并在独立临时目录放直接 `exit 1` 的 `open` 脚本前置进 `PATH`、同时设 `BROWSER` 指向它，防止会话过期时静默弹浏览器 OAuth 页
+- 返回结构：`status == "SUCCESS"` + `command.name == "usage"` + `command.data.groups[].buckets[]`，每个 bucket 含 `window`（`5h` / `weekly`）、`remaining_fraction`（0...1）和 `reset_time`（ISO8601）；未消耗桶的 `reset_time` 为 `1970-01-01T00:00:00Z`（Unix epoch 0）或 `0001-01-01T00:00:00Z`，解码时 `timeIntervalSince1970 <= 0` 必须过滤为 `nil`
+- 展示：`UsageWindow.group` 区分多模型池（如 `Gemini`、`Claude & GPT`），`ProviderCard` 按组展示且组内保持 `5 小时窗` 在前、`本周` 在后；菜单栏维度取值在多组间取最紧值

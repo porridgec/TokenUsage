@@ -36,7 +36,7 @@ SwiftUI · 纯本地 · 无遥测 · API key 只存 Keychain
 
 - **macOS 菜单栏常驻**：环形图标实时显示订阅额度（弧长 = 剩余额度，越绿越健康，圆心显示剩余百分比），点击弹出详情面板
 - **iOS App + 桌面小组件**：主界面总览 + 电池风格的 Medium 小组件（每家订阅一个圆环并排）
-- **四家数据源**：
+- **五家数据源**：
 
 | 数据源 | 展示内容 | 平台 |
 |---|---|---|
@@ -44,6 +44,7 @@ SwiftUI · 纯本地 · 无遥测 · API key 只存 Keychain
 | [Z.AI Coding Plan](https://z.ai)（GLM） | 5 小时窗 + 每周窗用量 | 双端 |
 | [OpenCode Go](https://opencode.ai/go) | 滚动 / 周 / 月窗用量 | 双端 |
 | ChatGPT（Plus/Pro） | 5 小时窗 + 周窗用量（读 Codex CLI OAuth） | 仅 macOS |
+| [Antigravity](https://antigravity.google) | 各模型组（Gemini / Claude & GPT）5 小时 + 周窗用量（调 `agy` CLI） | 仅 macOS |
 - **凭据互通**：iCloud 钥匙串自动同步（Mac 存 key → iPhone 免配置），QR 码离线导入兜底
 - **菜单栏图标可配置**：显示哪一家订阅 × 哪个维度（5 小时 / 每周 / 每月 / 余额 / 最紧）
 - **重置时间两种风格**：倒计时（`重置 2天4小时后`，分钟粒度不逐秒跳）/ 绝对时间（`重置 9月27日 20:52`，同年省略年份）
@@ -99,6 +100,7 @@ open /Applications/TokenUsage.app
 1. 从各平台获取 API key：[DeepSeek](https://platform.deepseek.com/api_keys) / [Z.AI](https://z.ai/manage-apikey/apikey) / [OpenCode Go](https://opencode.ai/auth)
 2. App 设置里粘贴（只存 Keychain，不落盘不进日志）
 3. ChatGPT：Mac 上用 [Codex CLI](https://developers.openai.com/codex/cli/) 登录一次即可自动读取
+4. Antigravity：Mac 上安装 [Antigravity CLI（`agy`）](https://antigravity.google/docs/cli-getting-started) 并在终端运行一次 `agy` 完成登录即可自动读取（支持用 `ANTIGRAVITY_CLI_PATH` 指定路径）
 
 ### 5. 凭据互通（Mac → iPhone）
 
