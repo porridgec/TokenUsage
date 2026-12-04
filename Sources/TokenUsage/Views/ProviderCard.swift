@@ -3,10 +3,17 @@ import SwiftUI
 // 以下两个视图双端共享（macOS 菜单栏面板 / iOS 主界面）。
 
 /// 单个 provider 的额度卡片。
+/// 刷新失败时不清空旧数据，而是「降级展示 + 警示条 + 数据停留在多久前」：
+/// 旧版把错误存在另一个字典里、卡片又优先渲染快照，于是 key 失效后界面会一直
+/// 装作一切正常（要重启 app 或开设置页才看得到红字）。
 struct ProviderCard: View {
     let provider: ProviderKind
     let snapshot: UsageSnapshot?
-    let errorMessage: String?
+    /// 该快照的拉取时间（nil 表示还没成功过）。
+    let snapshotAt: Date?
+    let failure: FetchFailure?
+    /// key 失效时的修复入口：打开设置并聚焦这个 provider 的输入框。
+    var onFix: (() -> Void)?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -20,6 +27,14 @@ struct ProviderCard: View {
                         .padding(.vertical, 2)
                         .background(.quinary, in: Capsule())
                 }
+            }
+
+            if let failure {
+                FailureBanner(
+                    failure: failure,
+                    // ChatGPT 走 OAuth，没有可粘贴的 key，不提供「更新 Key」
+                    onFix: failure.kind.offersKeyFix ? onFix : nil
+                )
             }
 
             if let snapshot {
@@ -41,11 +56,10 @@ struct ProviderCard: View {
                         .font(.subheadline)
                         .foregroundStyle(balance.isAvailable ? .primary : .secondary)
                 }
-            } else if let errorMessage {
-                Text(errorMessage)
-                    .font(.caption)
-                    .foregroundStyle(.red)
-            } else {
+                if failure != nil, let snapshotAt {
+                    StaleMark(snapshotAt: snapshotAt)
+                }
+            } else if failure == nil {
                 ProgressView().controlSize(.small)
             }
         }
@@ -76,6 +90,49 @@ struct ProviderCard: View {
         }
         return grouped.enumerated().map { idx, item in
             WindowSection(index: idx, title: item.title, windows: item.windows)
+        }
+    }
+}
+
+/// 失败警示条：一句话原因 +（能修时）更新入口。
+private struct FailureBanner: View {
+    let failure: FetchFailure
+    let onFix: (() -> Void)?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(alignment: .top, spacing: 5) {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .font(.caption2)
+                    .foregroundStyle(.orange)
+                    .padding(.top, 1)
+                Text(failure.message)
+                    .font(.caption)
+                    .foregroundStyle(.orange)
+                    .fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 0)
+            }
+            if let onFix {
+                Button("更新 Key…", action: onFix)
+                    .font(.caption)
+                    .buttonStyle(.borderless)
+                    // 与上方警示文案左对齐（图标宽 + 间距）
+                    .padding(.leading, 14)
+            }
+        }
+    }
+}
+
+/// 陈旧数据标记：失败但保留了旧快照时，交代数字是什么时候的。
+private struct StaleMark: View {
+    let snapshotAt: Date
+
+    var body: some View {
+        // 每分钟重算一次即可，不必让整张卡片跟着逐秒重绘
+        TimelineView(.periodic(from: .now, by: 60)) { context in
+            Text("数据停留在 \(RelativeTimeText.ago(from: context.date, to: snapshotAt))")
+                .font(.caption2)
+                .foregroundStyle(.tertiary)
         }
     }
 }

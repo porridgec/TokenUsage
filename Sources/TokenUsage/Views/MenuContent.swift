@@ -3,7 +3,8 @@ import SwiftUI
 /// 菜单栏下拉面板：各 provider 的额度卡片 + 刷新 / 设置入口。
 struct MenuContent: View {
     let model: AppModel
-    let onOpenSettings: () -> Void
+    /// 参数是要聚焦的 key 输入框（nil = 只打开设置窗口）
+    let onOpenSettings: (ProviderKind?) -> Void
 
     var body: some View {
         VStack(spacing: 10) {
@@ -14,7 +15,9 @@ struct MenuContent: View {
                     ProviderCard(
                         provider: provider,
                         snapshot: model.snapshots[provider],
-                        errorMessage: model.errors[provider]
+                        snapshotAt: model.snapshotAt[provider],
+                        failure: model.failures[provider],
+                        onFix: { onOpenSettings(provider) }
                     )
                 }
             }
@@ -23,13 +26,13 @@ struct MenuContent: View {
 
             HStack {
                 if let lastRefreshAt = model.lastRefreshAt {
-                    Text("更新于 \(lastRefreshAt.formatted(date: .omitted, time: .shortened))")
+                    Text("上次刷新 \(lastRefreshAt.formatted(date: .omitted, time: .shortened))")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
                 Spacer()
                 Button {
-                    Task { await model.refreshAll() }
+                    Task { await model.refreshAll(force: true) }
                 } label: {
                     if model.isRefreshing {
                         ProgressView().controlSize(.small)
@@ -38,12 +41,14 @@ struct MenuContent: View {
                     }
                 }
                 .disabled(model.isRefreshing)
-                Button("设置…") { onOpenSettings() }
+                Button("设置…") { onOpenSettings(nil) }
             }
         }
         .padding(12)
         .frame(width: 330)
         .onAppear {
+            // 打开面板只补一次常规刷新（不 force）：失效的 key 不该因为「多开几次面板」
+            // 就被反复重试，用户要重试请点刷新按钮。
             Task { await model.refreshAll() }
         }
     }
@@ -57,7 +62,7 @@ struct MenuContent: View {
             Text("在设置中添加 DeepSeek / Z.AI / OpenCode Go 的 key")
                 .font(.caption)
                 .foregroundStyle(.secondary)
-            Button("打开设置") { onOpenSettings() }
+            Button("打开设置") { onOpenSettings(nil) }
         }
         .padding(.vertical, 12)
     }

@@ -4,7 +4,7 @@ import Observation
 import WidgetKit
 #endif
 
-/// 全局状态：已配置的 provider、各家的最新快照 / 错误、刷新调度。
+/// 全局状态：已配置的 provider、各家的最新快照 / 失败状态、刷新调度。
 /// 每 5 分钟自动刷新一次；打开菜单面板也会触发一次。
 @MainActor
 @Observable
@@ -12,9 +12,24 @@ final class AppModel {
     /// 当前配置了 key 的 provider（读 Keychain 得出，保存 / 删除后刷新）。
     private(set) var providers: [ProviderKind] = []
     private(set) var snapshots: [ProviderKind: UsageSnapshot] = [:]
-    private(set) var errors: [ProviderKind: String] = [:]
+    /// 各 provider 最近一次失败的分类与文案。成功刷新后清空。
+    /// 注意：失败时**不清空** `snapshots`——界面改为「降级展示旧数据 + 警示条」，
+    /// 而不是像旧版那样静默显示陈旧数字。
+    private(set) var failures: [ProviderKind: FetchFailure] = [:]
+    /// 每个 provider 最近一次成功拿到数据的时间（用于「数据停留在 3小时前」）。
+    private(set) var snapshotAt: [ProviderKind: Date] = [:]
     private(set) var lastRefreshAt: Date?
     private(set) var isRefreshing = false
+
+    /// 不可自愈的失败（key 失效 / 登录过期 / 凭据缺失）挂起自动重试，
+    /// 直到用户点刷新、改 key 或删除该 provider。
+    private var manualRetryNeeded: Set<ProviderKind> = []
+
+    /// 设置窗口要聚焦的 key 输入框：面板卡片点「更新 Key」时写入，设置页读到就聚焦。
+    var settingsFocusRequest: ProviderKind?
+
+    /// 是否有 provider 处于失败状态（菜单栏图标据此加警示点）。
+    var hasFailure: Bool { !failures.isEmpty }
 
     /// 菜单栏环形图标的取值。
     enum MenuBarRingValue {
@@ -86,13 +101,17 @@ final class AppModel {
     var didRefresh: (() -> Void)?
 
     private let isDemoMode = ProcessInfo.processInfo.arguments.contains("--demo-data")
+    /// 截图 / 回归用：演示模式再模拟一家 key 失效，验证「警示条 + 陈旧数据标记」的排版。
+    private let isDemoFailure = ProcessInfo.processInfo.arguments.contains("--demo-failure")
 
     init() {
-        KeychainStore.migrateLegacyItems()
         if isDemoMode {
-            // README 截图用演示模式：固定三家数据，不联网、不清空
+            // README 截图用演示模式：固定三家数据，不联网、不清空。
+            // 也不碰 Keychain（连迁移都跳过）：演示不需要真实 key，
+            // 而迁移会读真实条目、触发系统授权弹窗挡住主线程（截图就卡在启动这一步）。
             applyDemoData()
         } else {
+            KeychainStore.migrateLegacyItems()
             reloadProviders()
             startAutoRefresh()
         }
@@ -100,6 +119,7 @@ final class AppModel {
 
     private func applyDemoData() {
         providers = [.deepseek, .zaiCodingPlan, .opencodeGo]
+        let now = Date()
         snapshots = [
             .zaiCodingPlan: UsageSnapshot(
                 windows: [
@@ -123,7 +143,16 @@ final class AppModel {
                 ]
             ),
         ]
-        lastRefreshAt = Date()
+        snapshotAt = [.zaiCodingPlan: now, .opencodeGo: now, .deepseek: now]
+        if isDemoFailure {
+            // 保留 12 分钟前的旧快照，只把状态标成 key 失效——正是真实过期时的界面。
+            snapshotAt[.opencodeGo] = now.addingTimeInterval(-12 * 60)
+            failures[.opencodeGo] = FetchFailure(
+                kind: .invalidKey,
+                message: FetchError.invalidKey.errorDescription ?? "API key 失效或无权限（401/403）"
+            )
+        }
+        lastRefreshAt = now
         didRefresh?()
     }
 
@@ -146,24 +175,51 @@ final class AppModel {
     }
 
     func reloadProviders() {
-        providers = Self.availableProviders.filter { provider in
+        var next: [ProviderKind] = []
+        for provider in Self.availableProviders {
             switch provider {
             case .deepseek, .zaiCodingPlan, .opencodeGo:
-                KeychainStore.loadKey(for: provider) != nil
+                switch KeychainStore.loadKeyResult(for: provider) {
+                case .success:
+                    next.append(provider)
+                case .missing:
+                    break
+                case .failed(let status):
+                    // 读不到 ≠ 没配：iCloud 同步条目在钥匙串暂不可用时会这样。
+                    // 已配置过的 provider 保留在列表里并标一条警示，不让它凭空消失
+                    // （否则界面会变成「尚未配置任何 API key」，用户以为 key 被删了）。
+                    if providers.contains(provider) {
+                        next.append(provider)
+                        failures[provider] = FetchFailure(
+                            kind: .credentialsMissing,
+                            message: "读取钥匙串失败（OSStatus \(status)），已保留上次配置"
+                        )
+                    }
+                }
             case .chatgpt:
-                ChatGPTClient.Credentials.exists()
+                if ChatGPTClient.Credentials.exists() {
+                    next.append(provider)
+                }
             case .antigravity:
-                AntigravityClient.isAvailable()
+                if AntigravityClient.isAvailable() {
+                    next.append(provider)
+                }
             }
         }
-        // 清掉已删除 provider 的残留快照，避免菜单栏标题吃到旧数据。
-        for stale in snapshots.keys where !providers.contains(stale) {
+        providers = next
+        // 清掉已删除 provider 的残留状态，避免菜单栏标题 / 警示点吃到旧数据。
+        let configured = Set(providers)
+        for stale in Set(snapshots.keys).union(failures.keys) where !configured.contains(stale) {
             snapshots[stale] = nil
-            errors[stale] = nil
+            snapshotAt[stale] = nil
+            failures[stale] = nil
+            manualRetryNeeded.remove(stale)
         }
     }
 
-    func refreshAll() async {
+    /// - Parameter force: 用户主动刷新（面板刷新按钮 / iOS 下拉刷新 / 改完 key）传 true，
+    ///   会清掉「不可自愈失败」的暂停标记并重试；自动刷新传 false。
+    func refreshAll(force: Bool = false) async {
         if isDemoMode {
             // 演示模式：不联网，仅保留演示快照
             lastRefreshAt = Date()
@@ -172,12 +228,16 @@ final class AppModel {
         }
         reloadProviders()
         guard !isRefreshing else { return }
+        if force { manualRetryNeeded.removeAll() }
         isRefreshing = true
         defer { isRefreshing = false }
 
-        // 并发拉取各家；每完成一家立即更新视图（避免 HTTP 接口干等 agy CLI 冷启动）。
+        // 并发拉取各家；失败就地归一成 FetchFailure，每完成一家立即更新视图（避免 HTTP 接口干等 agy CLI 冷启动）。
         await withTaskGroup(of: (ProviderKind, FetchOutcome).self) { group in
             for provider in providers {
+                // 等用户修凭据的 provider 不再自动重试：key 不会自己变好，
+                // 每 5 分钟对必然 401 的端点打一次只是白费请求。
+                if !force, manualRetryNeeded.contains(provider) { continue }
                 let key = provider.usesStoredKey ? KeychainStore.loadKey(for: provider) : nil
                 if provider.usesStoredKey && key == nil { continue }
                 group.addTask {
@@ -185,16 +245,19 @@ final class AppModel {
                     case .success(let snapshot):
                         return (provider, FetchOutcome(snapshot: snapshot))
                     case .failure(let error):
-                        return (provider, FetchOutcome(errorMessage: Self.describe(error)))
+                        return (provider, FetchOutcome(failure: FetchFailure(error: error)))
                     }
                 }
             }
             for await (provider, outcome) in group {
                 if let snapshot = outcome.snapshot {
                     snapshots[provider] = snapshot
-                    errors[provider] = nil
-                } else if let message = outcome.errorMessage {
-                    errors[provider] = message
+                    snapshotAt[provider] = .now
+                    failures[provider] = nil
+                } else if let failure = outcome.failure {
+                    // 旧快照保留：卡片会降级展示它 + 「数据停留在…」标记，而不是静默失效。
+                    failures[provider] = failure
+                    if failure.kind.needsManualRetry { manualRetryNeeded.insert(provider) }
                 }
                 didRefresh?()
             }
@@ -209,10 +272,10 @@ final class AppModel {
         #endif
     }
 
-    /// key 保存 / 删除后的入口：刷新配置并立即拉一次。
+    /// key 保存 / 删除后的入口：刷新配置并立即拉一次（force：清掉挂起的失效状态）。
     func providerDidChange() async {
         reloadProviders()
-        await refreshAll()
+        await refreshAll(force: true)
     }
 
     private func startAutoRefresh() {
@@ -225,19 +288,19 @@ final class AppModel {
         }
     }
 
-    /// 一次拉取的结果：成功给快照，失败给文案（String 保证跨任务传递）。
+    /// 一次拉取的结果：成功给快照，失败给归一后的失败状态。
     private struct FetchOutcome: Sendable {
         var snapshot: UsageSnapshot?
-        var errorMessage: String?
+        var failure: FetchFailure?
 
         init(snapshot: UsageSnapshot) {
             self.snapshot = snapshot
-            self.errorMessage = nil
+            self.failure = nil
         }
 
-        init(errorMessage: String) {
+        init(failure: FetchFailure) {
             self.snapshot = nil
-            self.errorMessage = errorMessage
+            self.failure = failure
         }
     }
 
@@ -265,9 +328,5 @@ final class AppModel {
         } catch {
             return .failure(error)
         }
-    }
-
-    private nonisolated static func describe(_ error: any Error) -> String {
-        (error as? any LocalizedError)?.errorDescription ?? error.localizedDescription
     }
 }

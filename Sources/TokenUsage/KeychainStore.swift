@@ -6,7 +6,7 @@ import Security
 ///
 /// 跨设备互通（方案 A）：
 /// - Mac 端条目以 kSecAttrSynchronizable=true 写入 app 默认 app-id 组
-///   （$(AppIdentifierPrefix)com.tokenusage.dev，即 TeamID + bundle id，随 Xcode
+///   （$(AppIdentifierPrefix)$(TOKENUSAGE_BUNDLE_ID)，即 TeamID + bundle id，随 Xcode
 ///   keychain-access-groups entitlement），iCloud 钥匙串负责跨设备同步。
 /// - iOS 端在 entitlements 里声明 keychain-access-groups 包含同一个组
 ///   （同 Team ID 即合法），即可读取同步过来的条目。
@@ -44,15 +44,32 @@ enum KeychainStore {
         }
     }
 
-    static func loadKey(for provider: ProviderKind) -> String? {
+    /// 读 key 的三种结果。区分「确定没有」和「读取失败」很重要：
+    /// iCloud 同步条目在设备刚解锁 / 钥匙串暂不可用时读不到，若当成「没配置」，
+    /// provider 会从界面直接消失，用户会以为 key 被删了。
+    enum LoadResult: Sendable {
+        case success(String)
+        case missing
+        case failed(OSStatus)
+    }
+
+    static func loadKeyResult(for provider: ProviderKind) -> LoadResult {
         var query = baseQuery(provider: provider)
         query[kSecReturnData as String] = true
         query[kSecMatchLimit as String] = kSecMatchLimitOne
         var result: AnyObject?
-        guard SecItemCopyMatching(query as CFDictionary, &result) == errSecSuccess,
-              let data = result as? Data
-        else { return nil }
-        return String(data: data, encoding: .utf8)
+        let status = SecItemCopyMatching(query as CFDictionary, &result)
+        if status == errSecItemNotFound { return .missing }
+        guard status == errSecSuccess,
+              let data = result as? Data,
+              let key = String(data: data, encoding: .utf8)
+        else { return .failed(status) }
+        return .success(key)
+    }
+
+    static func loadKey(for provider: ProviderKind) -> String? {
+        if case .success(let key) = loadKeyResult(for: provider) { return key }
+        return nil
     }
 
     static func deleteKey(for provider: ProviderKind) {

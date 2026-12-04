@@ -18,7 +18,13 @@ struct iOSMainView: View {
                             ProviderCard(
                                 provider: provider,
                                 snapshot: model.snapshots[provider],
-                                errorMessage: model.errors[provider]
+                                snapshotAt: model.snapshotAt[provider],
+                                failure: model.failures[provider],
+                                onFix: {
+                                    // 打开设置并聚焦这个 provider 的 key 输入框
+                                    model.settingsFocusRequest = provider
+                                    showsSettings = true
+                                }
                             )
                         }
                     }
@@ -41,7 +47,8 @@ struct iOSMainView: View {
                 }
             }
             .refreshable {
-                await model.refreshAll()
+                // 下拉刷新是用户主动重试：清掉「等修 key」的暂停状态
+                await model.refreshAll(force: true)
             }
             .onAppear {
                 Task { await model.refreshAll() }
@@ -84,7 +91,7 @@ struct iOSMainView: View {
                 }
             }
             if let lastRefreshAt = model.lastRefreshAt {
-                Text("更新于 \(lastRefreshAt.formatted(date: .omitted, time: .shortened))")
+                Text("上次刷新 \(lastRefreshAt.formatted(date: .omitted, time: .shortened))")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }

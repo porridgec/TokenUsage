@@ -18,7 +18,10 @@ final class StatusBarController: NSObject {
         self.model = model
         self.statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         self.iconView = PassThroughHostingView(
-            rootView: MenuBarIconView(value: model.menuBarRingValue())
+            rootView: MenuBarIconView(
+                value: model.menuBarRingValue(),
+                showsWarning: model.hasFailure
+            )
         )
         super.init()
 
@@ -36,8 +39,8 @@ final class StatusBarController: NSObject {
         popover.behavior = .transient
         popover.animates = true
         popover.contentViewController = NSHostingController(
-            rootView: MenuContent(model: model) { [weak self] in
-                self?.openSettings()
+            rootView: MenuContent(model: model) { [weak self] provider in
+                self?.openSettings(focus: provider)
             }
         )
 
@@ -45,9 +48,13 @@ final class StatusBarController: NSObject {
         updateButton()
     }
 
-    /// 菜单栏图标取值由设置（显示订阅 / 用量维度）决定。
+    /// 菜单栏图标取值由设置（显示订阅 / 用量维度）决定；
+    /// 任一 provider 失败时叠一个红点，避免菜单栏继续显示陈旧数据却毫无提示。
     private func updateButton() {
-        iconView.rootView = MenuBarIconView(value: model.menuBarRingValue())
+        iconView.rootView = MenuBarIconView(
+            value: model.menuBarRingValue(),
+            showsWarning: model.hasFailure
+        )
     }
 
     // MARK: 文档截图支持（README 生成脚本用）
@@ -90,7 +97,7 @@ final class StatusBarController: NSObject {
                 // 改用真实 NSWindow 承载 MenuContent 截图，观感与真机面板一致。
                 let window = KeyableBorderlessWindow(
                     contentViewController: NSHostingController(
-                        rootView: MenuContent(model: self.model, onOpenSettings: {})
+                        rootView: MenuContent(model: self.model, onOpenSettings: { _ in })
                     )
                 )
                 window.styleMask = [.borderless]
@@ -134,7 +141,9 @@ final class StatusBarController: NSObject {
         }
     }
 
-    func openSettings() {
+    /// - Parameter focus: 要聚焦的 key 输入框（卡片点「更新 Key」时传入）。
+    func openSettings(focus provider: ProviderKind? = nil) {
+        model.settingsFocusRequest = provider
         if settingsWindow == nil {
             let window = NSWindow(
                 contentViewController: NSHostingController(rootView: SettingsView(model: model))
@@ -163,6 +172,8 @@ final class KeyableBorderlessWindow: NSWindow {
 /// 菜单栏图标：纯圆环（弧长 = 剩余额度，剩余越多越绿）+ 圆心剩余百分比数字。
 struct MenuBarIconView: View {
     let value: AppModel.MenuBarRingValue
+    /// 有 provider 刷新失败（key 失效 / 登录过期）时在右上角点一个红点。
+    var showsWarning = false
 
     var body: some View {
         ZStack {
@@ -198,6 +209,15 @@ struct MenuBarIconView: View {
             }
         }
         .frame(width: 20, height: 20)
+        .overlay(alignment: .topTrailing) {
+            if showsWarning {
+                Circle()
+                    .fill(.red)
+                    .frame(width: 6, height: 6)
+                    .overlay(Circle().stroke(.white.opacity(0.9), lineWidth: 0.5))
+                    .offset(x: 1, y: -1)
+            }
+        }
     }
 
     private func remainingText(_ remaining: Double) -> String {

@@ -21,7 +21,13 @@ struct ChatGPTClient: Sendable {
             request.setValue(accountId, forHTTPHeaderField: "ChatGPT-Account-Id")
         }
         let (data, response) = try await URLSession.shared.data(for: request)
-        try HTTP.checkStatus(response)
+        do {
+            try HTTP.checkStatus(response)
+        } catch FetchError.invalidKey {
+            // 401/403 在这里不是「key 写错」而是 OAuth access token 过期（V1 不自动刷新），
+            // 修法是跑一次 codex 而不是粘贴 key，所以换成专门的错误。
+            throw FetchError.credentialExpired
+        }
         return try Self.decode(data)
     }
 
@@ -96,7 +102,7 @@ struct ChatGPTClient: Sendable {
                     "未找到 Codex CLI 登录凭据（~/.codex/auth.json）。\n请先在终端运行一次 codex 完成 ChatGPT 登录。"
                 )
             }
-            // 401 时提示跑一次 codex 刷新 token（V1 不做自动刷新，避免 refresh token 轮换风险）。
+            // 这里只管「凭据存在且可读」；token 过期（401）由 fetchUsage 转成 credentialExpired。
             return Credentials(accessToken: token, accountId: dto.tokens?.accountId)
             #else
             throw FetchError.credentialsMissing("iOS 版暂不支持 ChatGPT 数据源")

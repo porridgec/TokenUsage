@@ -20,6 +20,9 @@ struct DeepSeekClient: Sendable {
         guard let dto = try? decoder.decode(DTO.self, from: data) else {
             throw FetchError.badResponse
         }
+        // 正常账户至少有一条 balance_infos；空数组说明响应异常，
+        // 别把「空卡片」当成 0 元展示。
+        guard !dto.balanceInfos.isEmpty else { throw FetchError.emptyUsage }
         // 多币种账户返回多条 balance_infos（如 CNY + USD），全部保留、按接口顺序展示。
         return UsageSnapshot(
             windows: [],

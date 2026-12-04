@@ -293,6 +293,28 @@ struct DecodeTests {
         ) == nil)
     }
 
+    // MARK: 空响应
+
+    @Test("Z.AI：没有 TOKENS_LIMIT 时报 emptyUsage，不展示空白卡片")
+    func zaiEmptyThrows() {
+        // 套餐到期 / 降级时 limits 可能是空数组或只有 TIME_LIMIT
+        #expect(throws: FetchError.emptyUsage) {
+            _ = try ZAIClient.decode(Data(#"{"data":{"limits":[],"level":"pro"}}"#.utf8))
+        }
+        #expect(throws: FetchError.emptyUsage) {
+            _ = try ZAIClient.decode(Data(
+                #"{"data":{"limits":[{"type":"TIME_LIMIT","unit":5,"number":1,"percentage":10}]}}"#.utf8
+            ))
+        }
+    }
+
+    @Test("DeepSeek：balance_infos 为空时报 emptyUsage")
+    func deepSeekEmptyThrows() {
+        #expect(throws: FetchError.emptyUsage) {
+            _ = try DeepSeekClient.decode(Data(#"{"is_available":false,"balance_infos":[]}"#.utf8))
+        }
+    }
+
     // MARK: 共享模型
 
     @Test("快照：worstUsedPercent 取所有窗口最大值")

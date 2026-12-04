@@ -27,6 +27,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if arguments.contains("--show-settings") {
             statusBar.openSettings()
         }
+        // --settings-focus=opencode-go：打开设置后聚焦指定 provider 的 key 输入框，
+        // 用来截「失效后去修」的界面（必须排在 --show-settings 之后：openSettings() 会清空聚焦请求）。
+        for argument in arguments where argument.hasPrefix("--settings-focus=") {
+            let raw = String(argument.dropFirst("--settings-focus=".count))
+            model.settingsFocusRequest = ProviderKind(rawValue: raw)
+        }
         for argument in arguments where argument.hasPrefix("--shot=") {
             let value = String(argument.dropFirst("--shot=".count))
             let parts = value.split(separator: ":", maxSplits: 1)

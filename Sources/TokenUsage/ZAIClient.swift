@@ -35,6 +35,9 @@ struct ZAIClient: Sendable {
                 )
             )
         }
+        // 200 但没有任何 TOKENS_LIMIT：套餐可能已到期 / 降级。空卡片看起来像「没数据」，
+        // 统一按「没有可用窗口」报错，让界面显示警示条而不是一张空白卡。
+        guard !windows.isEmpty else { throw FetchError.emptyUsage }
         return UsageSnapshot(windows: windows, balances: [], planLevel: dto.data.level)
     }
 

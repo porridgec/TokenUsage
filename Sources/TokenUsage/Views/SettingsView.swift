@@ -11,6 +11,8 @@ struct SettingsView: View {
 
     @State private var drafts: [ProviderKind: String] = [:]
     @State private var keychainErrorMessage: String?
+    /// 「更新 Key」跳进来时要聚焦的输入框（AppModel 传目标 provider）。
+    @FocusState private var focusedProvider: ProviderKind?
     @State private var showsQRExport = false
     @State private var showsScanner = false
     /// 重置时间展示风格（macOS 面板与 iOS 主界面共用 WindowRow，两端都要能改）。
@@ -48,6 +50,7 @@ struct SettingsView: View {
                     provider: provider,
                     model: model,
                     keyText: keyBinding(for: provider),
+                    isFocused: $focusedProvider,
                     onSave: { save(provider) },
                     onRemove: { remove(provider) }
                 )
@@ -119,6 +122,8 @@ struct SettingsView: View {
             }
         }
         .formStyle(.grouped)
+        .onAppear { applyFocusRequest() }
+        .onChange(of: model.settingsFocusRequest) { applyFocusRequest() }
         #if os(macOS)
         .sheet(isPresented: $showsQRExport) {
             QRExportView()
@@ -153,8 +158,8 @@ struct SettingsView: View {
                 Text(model.isConfigured(.antigravity)
                     ? "✓ 已检测到 agy CLI"
                     : "✗ 未检测到：请先安装 agy CLI 并在终端运行一次 agy 完成登录")
-                if let error = model.errors[.antigravity] {
-                    Text(error)
+                if let failure = model.failures[.antigravity] {
+                    Text(failure.message)
                         .foregroundStyle(.red)
                 } else {
                     Text("支持 ANTIGRAVITY_CLI_PATH 指定路径；会话过期时在终端运行一次 agy 即可。")
@@ -162,6 +167,16 @@ struct SettingsView: View {
             }
             .font(.caption)
             .foregroundStyle(model.isConfigured(.antigravity) ? .secondary : Color.orange)
+        }
+    }
+
+    /// 从卡片「更新 Key…」跳进来时聚焦对应输入框。窗口刚出现时焦点系统还没挂好，
+    /// 下一拍再设才生效（macOS NSWindow 与 iOS sheet 都实测如此）。
+    private func applyFocusRequest() {
+        guard let provider = model.settingsFocusRequest else { return }
+        Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(120))
+            focusedProvider = provider
         }
     }
 
@@ -264,12 +279,14 @@ private struct ProviderKeySection: View {
     let provider: ProviderKind
     let model: AppModel
     @Binding var keyText: String
+    @FocusState.Binding var isFocused: ProviderKind?
     let onSave: () -> Void
     let onRemove: () -> Void
 
     var body: some View {
         Section(provider.displayName) {
             SecureField("API Key", text: $keyText)
+                .focused($isFocused, equals: provider)
                 .onSubmit(onSave)
             HStack {
                 Button("保存并刷新", action: onSave)
@@ -280,17 +297,18 @@ private struct ProviderKeySection: View {
                 if model.isConfigured(provider) {
                     Text(statusText)
                         .font(.caption)
-                        .foregroundStyle(model.errors[provider] == nil ? Color.secondary : Color.red)
+                        .foregroundStyle(model.failures[provider] == nil ? Color.secondary : Color.red)
                 }
             }
         }
     }
 
+    /// 失败时直接点出分类（「API key 失效」/「网络问题」），省得用户猜是 key 还是网。
     private var statusText: String {
-        if model.errors[provider] != nil {
-            return "已配置 · 上次刷新出错"
+        guard let failure = model.failures[provider] else {
+            return "已配置 · 上次刷新正常"
         }
-        return "已配置 · 上次刷新正常"
+        return "已配置 · 上次刷新失败：\(failure.kind.displayName)"
     }
 }
 
