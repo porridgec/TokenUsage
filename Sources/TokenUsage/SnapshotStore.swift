@@ -4,7 +4,17 @@ import Foundation
 /// 数据流约定（AGENTS.md）：app 每次刷新把快照 JSON 写进 App Group 容器，
 /// 小组件只读这份快照，不发起网络请求、不读取 API key。
 enum SnapshotStore {
-    static let suiteName = "group.com.tokenusage.ios"
+    /// App Group 标识：由 project.yml 构建设置注入 Info.plist（`TokenUsageAppGroup`），
+    /// 避免在源码里硬编码个人团队标识；无 Info.plist（如 `swift test`）时回退默认占位值。
+    static let suiteName: String = {
+        if let configured = Bundle.main.object(forInfoDictionaryKey: "TokenUsageAppGroup") as? String,
+           !configured.isEmpty,
+           !configured.contains("$(")
+        {
+            return configured
+        }
+        return "group.com.example.tokenusage"
+    }()
     private static let key = "sharedSnapshot"
 
     /// 小组件圆环展示哪个窗口：app 设置页写入，widget 读取（存 App Group UserDefaults）。

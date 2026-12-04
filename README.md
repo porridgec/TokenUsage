@@ -60,6 +60,13 @@ SwiftUI · 纯本地 · 无遥测 · API key 只存 Keychain
 
 ## 部署手册
 
+> **先配置本地签名标识**：仓库默认使用占位值 `com.example.tokenusage`（见 `Configs/Base.xcconfig`）。真机部署或打包签名版前，请新建本地忽略文件 `Configs/Local.xcconfig`（或在终端通过环境变量注入）：
+> ```text
+> DEVELOPMENT_TEAM = 你的TeamID
+> TOKENUSAGE_BUNDLE_ID = com.你的域名.tokenusage
+> ```
+> `Configs/Local.xcconfig` 已加入 `.gitignore`，不会提交到仓库；App Group（`group.$(TOKENUSAGE_BUNDLE_ID)`）、钥匙串组及 iOS/Widget 子标识会自动派生。
+
 ### 1. 克隆并生成 iOS 工程
 
 ```bash
@@ -79,7 +86,9 @@ export TOKENUSAGE_SIGN_IDENTITY="Apple Development: 你的名字 (XXXXXXXXXX)"
 ./Scripts/run-dev.sh
 
 # 正式安装到 /Applications（走 Xcode 自动签名，需要付费账号 + 设备已在 portal 注册）
+# 可先写好 Configs/Local.xcconfig，或直接用环境变量传入：
 export DEVELOPMENT_TEAM=你的TeamID
+export TOKENUSAGE_BUNDLE_ID=com.你的域名.tokenusage
 ./Scripts/package.sh
 open /Applications/TokenUsage.app
 ```

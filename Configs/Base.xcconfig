@@ -1,0 +1,6 @@
+// 默认占位签名标识（无个人账号信息）；本地开发/打包请在同目录新建
+// Configs/Local.xcconfig（已 gitignore）覆盖 DEVELOPMENT_TEAM 与 TOKENUSAGE_BUNDLE_ID。
+TOKENUSAGE_BUNDLE_ID = com.example.tokenusage
+TOKENUSAGE_APP_GROUP = group.$(TOKENUSAGE_BUNDLE_ID)
+
+#include? "Local.xcconfig"

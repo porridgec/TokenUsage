@@ -24,6 +24,8 @@
 	<false/>
 	<key>NSCameraUsageDescription</key>
 	<string>扫描 Mac 版导出的二维码以导入 API key</string>
+	<key>TokenUsageAppGroup</key>
+	<string>$(TOKENUSAGE_APP_GROUP)</string>
 	<key>UILaunchScreen</key>
 	<dict/>
 </dict>

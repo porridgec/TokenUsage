@@ -7,3 +7,5 @@ xcuserdata/
 *.xcodeproj
 DerivedData/
 TokenUsage.app/
+# 本地个人签名配置（Team ID / 个人 Bundle ID，不入库）
+Configs/Local.xcconfig

@@ -12,7 +12,7 @@ V1 数据源：DeepSeek / Z.AI Coding Plan / OpenCode Go（双端）+ ChatGPT / 
 - 构建 / 测试：`swift build` / `swift test`；**开发运行用 `Scripts/run-dev.sh`**（构建后用固定开发证书签名再跑；直接 `swift run` 的 ad-hoc 签名每次都变，Keychain 会每次弹访问授权）；**打包安装用 `Scripts/package.sh`**（走 XcodeGen 工程 + 自动签名出 development profile，装到 /Applications，需 Xcode 已登录开发者账号）。
 - **iOS 工程**：源是 `project.yml`，`xcodeproj` 是 XcodeGen 生成物（已 gitignore，勿手改勿提交）。构建用 `Scripts/build-ios.sh`，模拟器运行用 `Scripts/run-ios-sim.sh`。iOS target 通过 `includes/excludes` 直接编译 `Sources/TokenUsage` 里的共享文件（AppKit 壳四个文件被 exclude），**没有独立 Core 模块、零 public 样板**——新增共享代码放进 Sources/TokenUsage 即双端可用，新增 macOS 专属文件记得同步加进 excludes。小组件 target 只编入 `SnapshotStore.swift` / `Models.swift` / `Views/UsageRingView.swift`。
 - iOS 数据源为三家（无 ChatGPT / Antigravity）：ChatGPT 凭据来自 `~/.codex/auth.json`，Antigravity 依赖本机 `agy` CLI，iOS 上均不存在，`AppModel.availableProviders` 已按平台过滤。
-- **小组件数据流**：app 每次刷新把快照 JSON 写入 App Group（`group.com.tokenusage.shared`，`SnapshotStore`），widget 只读快照，不碰网络与 key。
+- **小组件数据流**：app 每次刷新把快照 JSON 写入 App Group（`$(TOKENUSAGE_APP_GROUP)`，经 Info.plist 的 `TokenUsageAppGroup` 注入 `SnapshotStore`），widget 只读快照，不碰网络与 key。
 - **README 截图（macOS）**：`--shot=` / `--show-panel` / `--show-settings` 必须在**正式安装版**上跑，且用 `open -n -a /Applications/TokenUsage.app --args …` 启动——直接 exec 二进制时 app 拿不到焦点，SwiftUI 控件按「非焦点」外观渲染，**进度条 tint 全变灰**（window 仍 `isKeyWindow=1`，光看日志发现不了）。另：`open` 启动的 cwd 不是仓库根，`--shot=` 目标路径必须写**绝对路径**；一次只截一个窗口（两个窗口同时开会互相抢 key）；外观统一加 `--appearance=dark`（系统外观、启动参数 `-AppleInterfaceStyle`、app 域 `AppleInterfaceStyle` 三者都压不住，只有运行时设 `NSApp.appearance` 有效，见 AppDelegate）；改完截图记得换文件名（-vN）击穿 GitHub Camo 缓存。
 - **用量条不要用 `ProgressView`**：macOS 26 真实 `NSPopover` 里 `.tint` 首帧不生效、回落系统 accent 蓝（要等数值变化触发重绘才上色，所以会出现「有的条绿有的条蓝」的灵异现象）；窗口非焦点时控件色还会被灰显改写。列表条已改为自绘 `RemainingBar`（Capsule 轨道 + 按剩余比例的填充，纯形状 + 显式颜色），双端共享（ProviderCard/WindowRow）。
 - **Mac → iOS 凭据导入（V1 主路径 = QR）**：Mac 设置页「导出到 iOS」生成二维码（`CredentialTransfer`，格式 `tokenusage-import:v1:<base64url>`），iOS「从 Mac 导入」扫码或粘贴。
@@ -21,6 +21,9 @@ V1 数据源：DeepSeek / Z.AI Coding Plan / OpenCode Go（双端）+ ChatGPT / 
 - 「登录时启动」用 `SMAppService.mainApp`，状态直接读系统登录项数据库（不另存 UserDefaults，系统设置里改动能同步）；注意它按 bundle 标识注册，**`swift run` 的无外壳二进制注册不了**（status = `.notFound`），改开关要在 /Applications 的正式版上验证。
 - SF Symbols 的 `gauge.with.needle.*percent` 在 macOS 上**不存在**（iOS only），`NSImage(systemSymbolName:)` 会静默返回 nil——菜单栏图标用 `ImageRenderer` 自绘圆环（`UsageRingView`），别再试这些 symbol 名。
 - **图标**：`swift Scripts/make-icon.swift` 用 CoreGraphics 矢量重绘生成——macOS `Configs/Resources/AppIcon.icns`（squircle 渐变底 + 用量环 + 闪电）、iOS `Sources/TokenUsageiOS/Assets.xcassets`（1024 方图）。改设计就改脚本再重跑，别直接改 png/icns。
+- **失效处理约定（2026-10 重构，别再退回「静默失效」）**：所有抓取失败归一成 `FetchFailure`（`kind` 决定文案与修复动作），视图不接裸字符串。① 失败时**不清空** `snapshots`：卡片降级展示旧数据 + 橙色警示条 + 「数据停留在 X 前」，旧版「错误只存 errors 字典、卡片优先渲染快照」的写法会让 key 过期后界面一直装作正常；② 失败分流：401/403 → 换 key（给「更新 Key…」并聚焦设置页对应输入框）、ChatGPT 401 → 跑 codex、`URLError` → 手写中文文案（**不要**用 `localizedDescription`，英文系统会漏英文）；③ `needsManualRetry`（key 失效 / 登录过期）挂起自动刷新，只有刷新按钮 / 下拉刷新 / 改 key 走的 `refreshAll(force: true)` 才重试，避免每 5 分钟对必然 401 的端点打一次；④ Z.AI 无 `TOKENS_LIMIT`、DeepSeek 无 `balance_infos` 一律抛 `emptyUsage`，不渲染空白卡；⑤ 任一 provider 失败时菜单栏图标 `showsWarning` 带红点；⑥ Keychain 读失败（`loadKeyResult` 非 `.missing`）要保留 provider 并标警示，当成「未配置」会让数据源凭空消失、面板显示「尚未配置任何 API key」。
+- **签名标识是个人团队独占的，已参数化脱敏**（Apple 不回收 Bundle ID / App Group）：仓库默认只保留 `Configs/Base.xcconfig` 中的占位值 `com.example.tokenusage`，个人 `DEVELOPMENT_TEAM` 与 `TOKENUSAGE_BUNDLE_ID` 放在已 gitignore 的 `Configs/Local.xcconfig`（或经环境变量传入），Mac/iOS/Widget Bundle ID、App Group（`group.$(TOKENUSAGE_BUNDLE_ID)`）与钥匙串组（`$(AppIdentifierPrefix)$(TOKENUSAGE_BUNDLE_ID)`）均自动派生。`package.sh` 必须用 `-destination 'platform=macOS'` + `-allowProvisioningDeviceRegistration`：`generic/platform=macOS` 不会登记本机 Mac，会报 "Your team has no devices"（实测 2026-12）。
+- **换团队后 Keychain 里旧 key 读不到**：钥匙串条目按团队前缀的 access group 隔离，新团队签名后旧条目不可见、也不会「自动迁移」——需在设置里重新粘贴（之后 iCloud 同步/QR 才能在新组下重建）。
 - API key 只存 Keychain：不得写入仓库、UserDefaults 明文或日志输出。
 
 ## V1 数据源（三个端点 2026-09 均已实测返回 200）
@@ -58,7 +61,7 @@ V1 数据源：DeepSeek / Z.AI Coding Plan / OpenCode Go（双端）+ ChatGPT / 
 - 凭据：**不进 Keychain**，直接读 `~/.codex/auth.json` → `tokens.access_token` + `tokens.account_id`（Codex CLI 登录时写入，`auth_mode` 应为 `chatgpt`）
 - `GET https://chatgpt.com/backend-api/wham/usage`，头 `Authorization: Bearer <token>`、`ChatGPT-Account-Id: <account_id>`、`originator: codex_cli_rs`、`Accept: application/json`（2026-09 实测 200）
 - 返回 `rate_limit.primary_window`（5 小时，`limit_window_seconds=18000`）与 `secondary_window`（周，604800），各含 `used_percent`（已用百分比）+ `reset_at`（**Unix 秒**，注意与 Z.AI 的毫秒不同）；`plan_type`（如 `plus`）可当档位展示
-- 已知限制：access token 过期返回 401，V1 不自动刷新（refresh token 轮换有写坏 auth.json 的风险），错误提示用户终端跑一次 `codex` 即可
+- 已知限制：access token 过期返回 401，V1 不自动刷新（refresh token 轮换有写坏 auth.json 的风险）。`ChatGPTClient.fetchUsage` 把 401/403 转成 `FetchError.credentialExpired`，界面提示「在终端运行一次 codex」且**不给**「更新 Key」入口（OAuth 没有可粘贴的 key）
 - 参考实现：OpenClaw `src/infra/provider-usage.fetch.codex.ts`（github.com/openclaw/openclaw）
 
 ### Antigravity（仅 macOS，官方 `agy` CLI 方案 A）
